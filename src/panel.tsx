@@ -94,8 +94,19 @@ async function openInBrowser(s: Site): Promise<void> {
   }
 }
 
+/** The settings can be changed in Orca's Settings page without the panel hearing about it: read them again */
+async function loadConfig(): Promise<void> {
+  try {
+    set(config, await plugin.request('config.get'))
+  } catch {
+    // keep the last known settings
+  }
+}
+
 // With "Confirm before start" a click only shows the command and the port first
 async function requestStart(s: Site): Promise<void> {
+  // The switch may have been turned off in Orca's Settings since the panel opened: ask the worker, not the old copy
+  await loadConfig()
   if (!read(config).confirmStart) return start(s)
   await run(s.id, async () => {
     const plan = await plugin.request('site.plan', { id: s.id })
@@ -188,6 +199,7 @@ async function stopAll(sites: Site[]): Promise<void> {
 
 // A server that was started from this panel is ready: try to open the browser (Orca may refuse without a fresh click)
 async function openWhenReady(prev: SitesState | null, next: SitesState): Promise<void> {
+  await loadConfig()
   if (!read(config).openWhenReady) return
   for (const s of next.sites) {
     const waiting = read(openWhenReadyFor).includes(s.id)
@@ -211,10 +223,13 @@ export function setup(ctx: PanelContext): void {
     })
   )
   void plugin.request('sites.get').then((s) => set(state, s))
-  void plugin.request('config.get').then((c) => set(config, c))
+  void loadConfig()
   void loadPorts()
   // The ports of other programs change without a signal, so look again every few seconds
-  const timer = setInterval(() => void loadPorts(), 5000)
+  const timer = setInterval(() => {
+    void loadPorts()
+    void loadConfig()
+  }, 5000)
   ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
 }
 
@@ -302,7 +317,8 @@ function SiteRow({ s }: { s: Site }) {
           {s.current ? <Badge tone="accent">you are here</Badge> : null}
           <Badge tone={TONE[status]}>{LABEL[status]}</Badge>
           <IconButton icon="star" label={s.pinned ? 'Unpin' : 'Pin as favorite'} onPress={() => pin(s)} />
-          <IconButton icon="remove" label="Hide this project" onPress={() => hide(s, true)} />
+          {/* Hiding and jumping to the terminal make no sense in the workspace you are in */}
+          {s.current ? null : <IconButton icon="remove" label="Hide this project" onPress={() => hide(s, true)} />}
         </Row>
       </Row>
       <Text muted size="xs" truncate>
@@ -352,7 +368,7 @@ function SiteRow({ s }: { s: Site }) {
           )}
           {s.url ? <Button onPress={() => openInBrowser(s)}>Open in browser</Button> : null}
           {s.foreignUrl ? <Button onPress={() => openInBrowser({ ...s, url: s.foreignUrl })}>Open running server</Button> : null}
-          {s.status !== 'stopped' ? (
+          {s.status !== 'stopped' && !s.current ? (
             <Button variant="ghost" disabled={working} onPress={() => showTerminal(s)}>
               Terminal
             </Button>
@@ -445,8 +461,9 @@ export default function Panel() {
   // same rule as in the row: a server outside the plugin counts unless the plugin runs this project itself
   const outside = (x: Site) => outsideIds.has(x.id) && !(x.status === 'starting' || x.status === 'running' || x.status === 'stopping')
   const running = s.sites.filter((x) => x.status === 'running' || outside(x)).length
-  const visible = s.sites.filter((x) => !x.hidden || read(showHidden))
-  const hiddenCount = s.sites.filter((x) => x.hidden).length
+  // The project you are in is always shown, even if you hid it before
+  const visible = s.sites.filter((x) => !x.hidden || x.current || read(showHidden))
+  const hiddenCount = s.sites.filter((x) => x.hidden && !x.current).length
   // Start all: every visible project that is stopped and not running elsewhere. Stop all: only what this plugin started.
   const startable = s.sites.filter((x) => !x.hidden && (x.status === 'stopped' || x.status === 'error') && !outside(x))
   const stoppable = s.sites.filter((x) => x.status === 'starting' || x.status === 'running')
@@ -499,7 +516,7 @@ export default function Panel() {
           <Stack key={site.id} gap="md">
             {i > 0 ? <Separator /> : null}
             <SiteRow s={site} />
-            {site.hidden ? (
+            {site.hidden && !site.current ? (
               <Button variant="ghost" onPress={() => hide(site, false)}>
                 Show this project again
               </Button>

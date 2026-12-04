@@ -148,3 +148,46 @@ t('the running counter includes a failed project that runs outside the plugin', 
   const view = await open(host)
   assert.ok(view.find({ text: '1 running' }))
 })
+
+t('the project you are in has no Hide and no Terminal button, and stays visible when hidden', async () => {
+  const here: Site = { ...running, current: true, hidden: true }
+  const other: Site = { ...site, id: 'w2', name: 'other', hidden: false, status: 'running', url: 'http://localhost:3202', port: 3202, log: ['x'] }
+  const host = mockHost({
+    requests: {
+      'sites.get': { sites: [here, other], updatedAt: 1 },
+      'config.get': cfg,
+      'ports.get': { ports: [], unavailable: false }
+    }
+  })
+  const view = await open(host)
+  // both are listed (the hidden one is the current one), but only the other has Hide and Terminal
+  assert.ok(view.find({ text: /acme-shop/ }))
+  assert.equal(view.findAll({ label: 'Hide this project' }).length, 1)
+  assert.equal(view.findAll({ text: 'Terminal', type: 'Button' } as never).length, 1)
+  // a hidden project that is not current stays out of the list
+  assert.equal(view.find({ text: /Show hidden projects/ }), null)
+})
+
+t('Confirm before start turned off in Orca Settings after the panel opened: Start runs at once', async () => {
+  const started: unknown[] = []
+  let confirm = true // what the worker reads from Orca's settings
+  const host = mockHost({
+    requests: {
+      'sites.get': { sites: [site], updatedAt: 1 },
+      'config.get': () => ({ ...cfg, confirmStart: confirm }),
+      'ports.get': { ports: [], unavailable: false },
+      'site.plan': { command: 'PORT=3201 pnpm dev', port: 3201 },
+      'site.start': (input) => {
+        started.push(input)
+        return { sites: [running], updatedAt: 2 }
+      }
+    }
+  })
+  const view = await open(host)
+  // the switch is turned off in Orca's Settings page: the panel was not told
+  confirm = false
+  await view.press({ text: 'Start' })
+  assert.deepEqual(started, [{ id: 'w1' }])
+  assert.equal(view.find({ text: /PORT=3201 pnpm dev/ }), null)
+  await view.unmount()
+})
